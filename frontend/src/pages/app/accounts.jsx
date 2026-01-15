@@ -26,15 +26,19 @@ import Switch from '@mui/material/Switch';
 import Alert from '@mui/material/Alert';
 import Tooltip from '@mui/material/Tooltip';
 
+// Icons
 import AddIcon from '@mui/icons-material/Add';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import DeleteIcon from '@mui/icons-material/Delete';
 import VisibilityIcon from '@mui/icons-material/Visibility';
 import VisibilityOffIcon from '@mui/icons-material/VisibilityOff';
+import SettingsIcon from '@mui/icons-material/Settings'; // Added icon for Manage Signal
 
 import MainLayout from '../../layouts/MainLayout';
 import Loading from '../../components/common/Loading';
+import MasterProfileModal from '../../components/MasterProfileModal'; // <--- NEW IMPORT
+
 import { useAccounts, useToast } from '../../hooks';
 import {
   fetchAccounts,
@@ -49,7 +53,9 @@ const AccountsPage = () => {
   const toast = useToast();
 
   const [addOpen, setAddOpen] = useState(false);
+  const [selectedMasterAccount, setSelectedMasterAccount] = useState(null); // <--- NEW STATE
   const [showTokens, setShowTokens] = useState({});
+  
   const [formData, setFormData] = useState({
     accountNumber: '',
     broker: '',
@@ -63,6 +69,7 @@ const AccountsPage = () => {
   }, [dispatch]);
 
   const handleAddOpen = () => setAddOpen(true);
+  
   const handleAddClose = () => {
     setAddOpen(false);
     setFormData({
@@ -91,6 +98,7 @@ const AccountsPage = () => {
     try {
       await dispatch(createAccount(formData));
       handleAddClose();
+      toast.success('Account created successfully');
     } catch (error) {
       // Error handled by action
     }
@@ -102,26 +110,26 @@ const AccountsPage = () => {
   };
 
   const handleRegenerateToken = async (accountId) => {
-    // --- FIXED: Added window. prefix ---
-    if (!window.confirm('Regenerate API token? Your EA will need to be updated.')) {
+    if (typeof window !== 'undefined' && !window.confirm('Regenerate API token? Your EA will need to be updated.')) {
       return;
     }
 
     try {
       await dispatch(regenerateApiToken(accountId));
+      toast.success('Token regenerated');
     } catch (error) {
       // Error handled by action
     }
   };
 
   const handleDelete = async (accountId) => {
-    // --- FIXED: Added window. prefix ---
-    if (!window.confirm('Delete this account? This action cannot be undone.')) {
+    if (typeof window !== 'undefined' && !window.confirm('Delete this account? This action cannot be undone.')) {
       return;
     }
 
     try {
       await dispatch(deleteAccount(accountId));
+      toast.success('Account deleted');
     } catch (error) {
       // Error handled by action
     }
@@ -274,7 +282,23 @@ const AccountsPage = () => {
                     </Box>
                   </Box>
 
-                  <Box display="flex" justifyContent="flex-end">
+                  {/* ACTION BUTTONS */}
+                  <Box display="flex" justifyContent="space-between" alignItems="center" mt={2}>
+                    {/* MANAGE SIGNAL BUTTON - Only for Masters */}
+                    {account.isMaster ? (
+                        <Button 
+                        size="small" 
+                        variant="outlined" 
+                        color="success"
+                        startIcon={<SettingsIcon />}
+                        onClick={() => setSelectedMasterAccount(account)}
+                        >
+                        Manage Signal
+                        </Button>
+                    ) : (
+                        <Box /> /* Spacer if not master */
+                    )}
+
                     <Button
                       color="error"
                       startIcon={<DeleteIcon />}
@@ -283,6 +307,7 @@ const AccountsPage = () => {
                       Delete
                     </Button>
                   </Box>
+                  
                 </CardContent>
               </Card>
             </Grid>
@@ -368,6 +393,16 @@ const AccountsPage = () => {
           </Button>
         </DialogActions>
       </Dialog>
+
+      {/* --- NEW: Master Profile Modal --- */}
+      {selectedMasterAccount && (
+        <MasterProfileModal
+          open={!!selectedMasterAccount}
+          onClose={() => setSelectedMasterAccount(null)}
+          account={selectedMasterAccount}
+        />
+      )}
+
     </MainLayout>
   );
 };
