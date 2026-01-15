@@ -1,0 +1,412 @@
+// Copy Trading Platform - Database Schema
+// PostgreSQL with Prisma ORM
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum UserRole {
+  MASTER
+  FOLLOWER
+  ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  PENDING_VERIFICATION
+}
+
+enum Platform {
+  MT4
+  MT5
+}
+
+enum TradeAction {
+  BUY
+  SELL
+  BUY_LIMIT
+  BUY_STOP
+  SELL_LIMIT
+  SELL_STOP
+  CLOSE
+  MODIFY
+}
+
+enum SignalStatus {
+  PENDING
+  BROADCASTING
+  COMPLETED
+  CANCELLED
+}
+
+enum CopiedTradeStatus {
+  PENDING
+  EXECUTED
+  PARTIALLY_FILLED
+  FAILED
+  CLOSED
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  PAUSED
+  CANCELLED
+  EXPIRED
+}
+
+enum OAuthProvider {
+  GOOGLE
+  FACEBOOK
+  GITHUB
+}
+
+// ============================================================================
+// USER & AUTHENTICATION
+// ============================================================================
+
+model User {
+  id                String       @id @default(cuid())
+  email             String       @unique
+  passwordHash      String?      // Null for OAuth-only users
+  role              UserRole     @default(FOLLOWER)
+  status            UserStatus   @default(PENDING_VERIFICATION)
+  emailVerified     Boolean      @default(false)
+  emailVerifyToken  String?
+  resetPasswordToken String?
+  resetPasswordExpires DateTime?
+  
+  // Profile
+  firstName         String?
+  lastName          String?
+  avatarUrl         String?
+  timezone          String       @default("UTC")
+  
+  // Timestamps
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  lastLoginAt       DateTime?
+  
+  // Relations
+  oauthAccounts     OAuthAccount[]
+  mtAccounts        MtAccount[]
+  masterProfile     MasterProfile?
+  subscriptions     Subscription[]  @relation("FollowerSubscriptions")
+  refreshTokens     RefreshToken[]
+  passkeys          Passkey[]       // WebAuthn passkeys
+  
+  @@map("users")
+}
+
+model OAuthAccount {
+  id            String        @id @default(cuid())
+  userId        String
+  provider      OAuthProvider
+  providerId    String
+  accessToken   String?
+  refreshToken  String?
+  expiresAt     DateTime?
+  createdAt     DateTime      @default(now())
+  
+  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@unique([provider, providerId])
+  @@map("oauth_accounts")
+}
+
+model RefreshToken {
+  id          String   @id @default(cuid())
+  userId      String
+  token       String   @unique
+  expiresAt   DateTime
+  createdAt   DateTime @default(now())
+  
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@map("refresh_tokens")
+}
+
+// ============================================================================
+// MT4/MT5 ACCOUNTS
+// ============================================================================
+
+model MtAccount {
+  id              String    @id @default(cuid())
+  userId          String
+  
+  // MT Account Details
+  accountNumber   String
+  broker          String
+  server          String
+  platform        Platform  @default(MT5)
+  
+  // API Authentication
+  apiToken        String    @unique @default(cuid())
+  apiTokenHash    String?   // Hashed version for security
+  
+  // Account Type
+  isMaster        Boolean   @default(false)
+  isActive        Boolean   @default(true)
+  
+  // Account Stats (updated by EA)
+  balance         Decimal   @default(0) @db.Decimal(15, 2)
+  equity          Decimal   @default(0) @db.Decimal(15, 2)
+  lastSyncAt      DateTime?
+  
+  // Timestamps
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  
+  // Relations
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  masterProfile   MasterProfile?
+  signals         Signal[]
+  copiedTrades    CopiedTrade[]
+  subscriptions   Subscription[]
+  
+  @@unique([accountNumber, broker])
+  @@map("mt_accounts")
+}
+
+// ============================================================================
+// MASTER (SIGNAL PROVIDER) PROFILE
+// ============================================================================
+
+model MasterProfile {
+  id              String    @id @default(cuid())
+  userId          String    @unique
+  mtAccountId     String    @unique
+  
+  // Public Profile
+  displayName     String
+  description     String?   @db.Text
+  avatarUrl       String?
+  
+  // Pricing
+  profitSharePercent  Decimal @default(0) @db.Decimal(5, 2)  // % of profits
+  monthlyFee          Decimal @default(0) @db.Decimal(10, 2) // Fixed monthly fee
+  minBalance          Decimal @default(100) @db.Decimal(15, 2) // Min follower balance
+  
+  // Performance (calculated)
+  totalProfitPercent  Decimal @default(0) @db.Decimal(10, 2)
+  winRate             Decimal @default(0) @db.Decimal(5, 2)
+  totalTrades         Int     @default(0)
+  maxDrawdown         Decimal @default(0) @db.Decimal(10, 2)
+  
+  // Settings
+  isPublic        Boolean   @default(true)
+  maxFollowers    Int       @default(100)
+  
+  // Timestamps
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  
+  // Relations
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  mtAccount       MtAccount @relation(fields: [mtAccountId], references: [id], onDelete: Cascade)
+  subscriptions   Subscription[]
+  
+  @@map("master_profiles")
+}
+
+// ============================================================================
+// SUBSCRIPTIONS (FOLLOWER -> MASTER)
+// ============================================================================
+
+model Subscription {
+  id              String             @id @default(cuid())
+  followerId      String             // User who is following
+  masterProfileId String             // Master being followed
+  followerAccountId String           // Follower's MT account
+  
+  // Status
+  status          SubscriptionStatus @default(ACTIVE)
+  
+  // Copy Settings
+  lotMultiplier   Decimal   @default(1) @db.Decimal(5, 2)  // 1 = same lot, 0.5 = half
+  maxLotSize      Decimal   @default(1) @db.Decimal(5, 2)  // Maximum lot per trade
+  riskPercent     Decimal?  @db.Decimal(5, 2)              // Risk-based sizing (optional)
+  
+  // Risk Management
+  maxDailyLoss    Decimal?  @db.Decimal(10, 2)  // Max daily loss in account currency
+  maxOpenTrades   Int       @default(10)
+  copyStopLoss    Boolean   @default(true)
+  copyTakeProfit  Boolean   @default(true)
+  
+  // Symbol Filters
+  allowedSymbols  String[]  @default([])  // Empty = all symbols
+  blockedSymbols  String[]  @default([])
+  
+  // Stats
+  totalProfit     Decimal   @default(0) @db.Decimal(15, 2)
+  totalTrades     Int       @default(0)
+  
+  // Timestamps
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  pausedAt        DateTime?
+  cancelledAt     DateTime?
+  
+  // Relations
+  follower        User          @relation("FollowerSubscriptions", fields: [followerId], references: [id], onDelete: Cascade)
+  masterProfile   MasterProfile @relation(fields: [masterProfileId], references: [id], onDelete: Cascade)
+  followerAccount MtAccount     @relation(fields: [followerAccountId], references: [id], onDelete: Cascade)
+  copiedTrades    CopiedTrade[]
+  
+  @@unique([followerId, masterProfileId, followerAccountId])
+  @@map("subscriptions")
+}
+
+// ============================================================================
+// SIGNALS (TRADES FROM MASTER)
+// ============================================================================
+
+model Signal {
+  id              String       @id @default(cuid())
+  masterAccountId String
+  
+  // Trade Details
+  ticket          String       // Original MT ticket
+  symbol          String
+  action          TradeAction
+  orderType       String?      // Market, Limit, Stop
+  
+  // Prices
+  lotSize         Decimal      @db.Decimal(10, 2)
+  entryPrice      Decimal      @db.Decimal(15, 5)
+  stopLoss        Decimal?     @db.Decimal(15, 5)
+  takeProfit      Decimal?     @db.Decimal(15, 5)
+  closePrice      Decimal?     @db.Decimal(15, 5)
+  
+  // Metadata
+  comment         String?
+  magicNumber     Int?
+  
+  // Status
+  status          SignalStatus @default(PENDING)
+  
+  // Timestamps
+  openedAt        DateTime     @default(now())
+  closedAt        DateTime?
+  createdAt       DateTime     @default(now())
+  
+  // Relations
+  masterAccount   MtAccount    @relation(fields: [masterAccountId], references: [id], onDelete: Cascade)
+  copiedTrades    CopiedTrade[]
+  
+  @@index([masterAccountId, status])
+  @@index([symbol])
+  @@map("signals")
+}
+
+// ============================================================================
+// COPIED TRADES (EXECUTED BY FOLLOWERS)
+// ============================================================================
+
+model CopiedTrade {
+  id                  String            @id @default(cuid())
+  signalId            String
+  subscriptionId      String
+  followerAccountId   String
+  
+  // Execution Details
+  ticket              String?           // Follower's MT ticket
+  executedLot         Decimal?          @db.Decimal(10, 2)
+  entryPrice          Decimal?          @db.Decimal(15, 5)
+  exitPrice           Decimal?          @db.Decimal(15, 5)
+  
+  // Results
+  profit              Decimal?          @db.Decimal(15, 2)
+  commission          Decimal?          @db.Decimal(10, 2)
+  swap                Decimal?          @db.Decimal(10, 2)
+  
+  // Status
+  status              CopiedTradeStatus @default(PENDING)
+  errorMessage        String?
+  
+  // Timestamps
+  executedAt          DateTime?
+  closedAt            DateTime?
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+  
+  // Relations
+  signal              Signal            @relation(fields: [signalId], references: [id], onDelete: Cascade)
+  subscription        Subscription      @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  followerAccount     MtAccount         @relation(fields: [followerAccountId], references: [id], onDelete: Cascade)
+  
+  @@index([signalId])
+  @@index([followerAccountId, status])
+  @@map("copied_trades")
+}
+
+// ============================================================================
+// AUDIT LOG
+// ============================================================================
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  userId      String?
+  action      String   // LOGIN, SIGNAL_CREATED, TRADE_EXECUTED, etc.
+  entityType  String?  // User, Signal, CopiedTrade, etc.
+  entityId    String?
+  details     Json?
+  ipAddress   String?
+  userAgent   String?
+  createdAt   DateTime @default(now())
+  
+  @@index([userId])
+  @@index([action])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// ============================================================================
+// WEBAUTHN PASSKEYS
+// ============================================================================
+
+model Passkey {
+  id                    String    @id @default(cuid())
+  userId                String
+  
+  // WebAuthn credential data
+  credentialId          String    @unique  // Base64URL encoded credential ID
+  credentialPublicKey   Bytes               // COSE public key bytes
+  counter               BigInt    @default(0)
+  credentialDeviceType  String    @default("singleDevice") // 'singleDevice' or 'multiDevice'
+  credentialBackedUp    Boolean   @default(false)
+  transports            String[]  @default([])  // ['usb', 'ble', 'nfc', 'internal']
+  
+  // Metadata
+  deviceName            String?             // User-friendly name: "iPhone 15", "MacBook Pro"
+  lastUsedAt            DateTime?
+  createdAt             DateTime  @default(now())
+  
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@index([userId])
+  @@map("passkeys")
+}
+
+model WebAuthnChallenge {
+  id        String   @id @default(cuid())
+  challenge String   @unique
+  userId    String?  // null for new user registration
+  email     String?  // For registration flow
+  type      String   // 'registration' or 'authentication'
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  
+  @@index([challenge])
+  @@index([expiresAt])
+  @@map("webauthn_challenges")
+}
