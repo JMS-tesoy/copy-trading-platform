@@ -51,3 +51,11 @@ Thumbs.db
 .Trashes
 ehthumbs.db
 Thumbs.db
+
+# MetaTrader / Trading Files (Protect Source Code)
+*.mq5
+*.mq4
+*.ex5
+*.ex4
+*.set
+*.tpl
